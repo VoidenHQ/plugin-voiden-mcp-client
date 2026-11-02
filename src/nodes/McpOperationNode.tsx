@@ -21,16 +21,9 @@ import { Sparkles, RefreshCw, TriangleAlert, KeyRound } from "lucide-react";
 import { discoverMcpCapabilities, type DiscoveryResult } from "../lib/discovery";
 import { computeSimpleAuthHeader } from "../lib/simpleAuthHeader";
 import { toolSchemaToTemplate, promptArgsToTemplate } from "../lib/schemaTemplate";
+import { prettifyJson } from "../lib/prettifyJson";
 
 export type McpCapabilityType = "tool" | "resource" | "prompt";
-
-const prettifyJSON = (json: string) => {
-  try {
-    return JSON.stringify(JSON.parse(json), null, 2);
-  } catch {
-    return json;
-  }
-};
 
 /** Reads the sibling mcpurl node's current text — mcpurl/mcpoperation are
  *  fixed direct children of the same mcp-connection parent (content model
@@ -246,7 +239,7 @@ export const createMcpOperationNode = (NodeViewWrapper: any, CodeEditor: any) =>
 
     const handlePrettify = () => {
       try {
-        props.updateAttributes({ args: prettifyJSON(props.node.attrs.args || "{}") });
+        props.updateAttributes({ args: prettifyJson(props.node.attrs.args || "{}") });
       } catch {}
     };
 
