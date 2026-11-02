@@ -1,5 +1,16 @@
 [
   {
+    "version": "v0.1.8",
+    "date": "02/11/2026",
+    "title": "Fix: Prettify Rounded Large Numbers in Args",
+    "changes": {
+      "Fixed": [
+        "Prettify on tool and prompt arguments no longer rounds large numbers or rewrites decimals like 1.10.",
+        "Prettify on tool and prompt arguments keeps comments and formats arguments containing {{variables}}."
+      ]
+    }
+  },
+  {
     "version": "v0.1.7",
     "date": "28/09/2026",
     "title": "Authorize Prompt Shows Again",
