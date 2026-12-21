@@ -11,6 +11,7 @@ type PluginContext = CorePluginContext;
 import { resolveMcpBlock } from './lib/mcpBlocks';
 import { parseMcpConfigJson } from './lib/mcpConfigImport';
 import { applyMcpImport } from './lib/applyMcpImport';
+import { assertionNodes } from './lib/assertionNodes';
 import manifest from '../manifest.json';
 
 export default function createMcpClientPlugin(context: PluginContext) {
@@ -110,6 +111,7 @@ export default function createMcpClientPlugin(context: PluginContext) {
               resourceUri: cfg.resourceUri,
               promptName: cfg.promptName,
               promptArgs: cfg.promptArgs,
+              onApproval: cfg.onApproval,
             },
           };
         } catch (error) {
@@ -210,6 +212,8 @@ export default function createMcpClientPlugin(context: PluginContext) {
               protocol: 'mcp',
             },
             content: [
+              // Above the result: a tool list can be long enough to hide them.
+              ...assertionNodes(response.metadata),
               {
                 type: 'mcp-response',
                 attrs: {

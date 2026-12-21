@@ -47,6 +47,7 @@ export function buildRequest(blocks: Block[]): RestApiRequestState | null {
         resourceUri: cfg.resourceUri,
         promptName: cfg.promptName,
         promptArgs: cfg.promptArgs,
+        onApproval: cfg.onApproval,
       },
     } as any),
   }

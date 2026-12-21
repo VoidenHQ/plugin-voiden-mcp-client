@@ -52,11 +52,29 @@ export const McpOperationHelp = () => (
         <li><strong>Tool</strong> — pick a tool from the list, then fill in its arguments (auto-filled from its schema when you select it). Calls it directly — no separate "list" step to run.</li>
         <li><strong>Resource</strong> — pick a resource from the list. No arguments needed; the picked URI is the whole input.</li>
         <li><strong>Prompt</strong> — pick a prompt from the list, then fill in its arguments (auto-filled with empty placeholders when you select it).</li>
+        <li><strong>List tools / List resources / List prompts</strong> — returns everything the server offers. Add an assertion on <code className="bg-accent/10 px-1 rounded text-text">body.toolNames</code> (or <code className="bg-accent/10 px-1 rounded text-text">body.resourceUris</code>, <code className="bg-accent/10 px-1 rounded text-text">body.promptNames</code>) to fail a run when something you rely on is removed or renamed.</li>
       </ul>
       <p className="text-xs text-comment mt-2">
         If discovery can't reach the server yet (or the server doesn't support listing), use
         "Enter manually" next to the dropdown to type the name/URI directly — the block still
         works without discovery, you just lose the auto-fill convenience.
+      </p>
+    </section>
+
+    <section>
+      <h4 className="font-semibold mb-2 text-text">Sign in</h4>
+      <p className="text-sm text-comment mb-1">
+        Use <strong>Sign in</strong> for servers that need a login. Most need no setup. Some, such as Google,
+        need an OAuth client you create: enter its client ID and secret there. They stay on this computer
+        and are never written to the file.
+      </p>
+    </section>
+
+    <section>
+      <h4 className="font-semibold mb-2 text-text">If asked to approve</h4>
+      <p className="text-sm text-comment mb-1">
+        Some servers ask for approval before a sensitive action, such as sending an email. Voiden declines
+        unless you choose Accept, so a test run can't do it by accident.
       </p>
     </section>
 

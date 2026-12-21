@@ -10,12 +10,16 @@
 export type McpOperationType =
   | 'list_tools' | 'call_tool' | 'list_resources' | 'read_resource' | 'list_prompts' | 'get_prompt';
 
-export type McpCapabilityType = 'tool' | 'resource' | 'prompt';
+export type McpCapabilityType =
+  | 'tool' | 'resource' | 'prompt' | 'list-tools' | 'list-resources' | 'list-prompts';
 
 const CAPABILITY_TO_OPERATION: Record<McpCapabilityType, McpOperationType> = {
   tool: 'call_tool',
   resource: 'read_resource',
   prompt: 'get_prompt',
+  'list-tools': 'list_tools',
+  'list-resources': 'list_resources',
+  'list-prompts': 'list_prompts',
 };
 
 export interface McpBlockConfig {
@@ -26,6 +30,8 @@ export interface McpBlockConfig {
   resourceUri?: string;
   promptName?: string;
   promptArgs?: Record<string, any>;
+  /** How to answer the server's approval prompt. Declines unless the block says accept. */
+  onApproval: 'accept' | 'decline';
 }
 
 function extractUrlText(urlNode: any): string {
@@ -74,5 +80,6 @@ export function resolveMcpBlock(rootContent: any[] | undefined): McpBlockConfig 
     resourceUri: opNode?.attrs?.resourceUri || undefined,
     promptName: opNode?.attrs?.promptName || undefined,
     promptArgs,
+    onApproval: opNode?.attrs?.onApproval === 'accept' ? 'accept' : 'decline',
   };
 }

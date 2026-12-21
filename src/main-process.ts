@@ -15,7 +15,9 @@
  * attaches the saved token from ~/.voiden/mcp-client-oauth.json on every
  * call — so the file format below is a contract with core and must not
  * change: { clients: { [origin]: clientInfo }, tokens: { [origin]: tokens } },
- * tokens carrying an absolute `expiresAt` (seconds since epoch).
+ * tokens carrying an absolute `expiresAt` (seconds since epoch). `ownClients`
+ * is this plugin's alone: OAuth clients the user created with a provider that
+ * doesn't let apps register themselves (Google).
  */
 
 import type { ElectronExtensionContext } from '@voiden/sdk/electron'
@@ -31,10 +33,7 @@ import type {
   OAuthTokens,
 } from '@modelcontextprotocol/sdk/shared/auth.js'
 
-// Provided by the Electron main process this runs in (never bundled, and
-// not a dependency of this plugin — hence untyped).
-// eslint-disable-next-line @typescript-eslint/no-var-requires
-const { BrowserWindow } = require('electron') as { BrowserWindow: any }
+// Electron's BrowserWindow; not a dependency of this plugin, hence untyped.
 type BrowserWindow = any
 
 // ─── Token store (~/.voiden/mcp-client-oauth.json) ──────────────────────────
@@ -47,21 +46,30 @@ interface StoredTokens {
   scope?: string
 }
 
+/** An OAuth client the user created themselves. */
+interface StoredOwnClient {
+  client_id: string
+  client_secret?: string
+  scopes?: string[]
+  redirectPort?: number
+}
+
 interface Store {
   clients: Record<string, OAuthClientInformationFull>
   tokens: Record<string, StoredTokens>
+  ownClients: Record<string, StoredOwnClient>
 }
 
 const STORE_DIR = join(homedir(), '.voiden')
 const STORE_PATH = join(STORE_DIR, 'mcp-client-oauth.json')
 
 function readStore(): Store {
-  if (!existsSync(STORE_PATH)) return { clients: {}, tokens: {} }
+  if (!existsSync(STORE_PATH)) return { clients: {}, tokens: {}, ownClients: {} }
   try {
     const parsed = JSON.parse(readFileSync(STORE_PATH, 'utf-8'))
-    return { clients: parsed.clients ?? {}, tokens: parsed.tokens ?? {} }
+    return { clients: parsed.clients ?? {}, tokens: parsed.tokens ?? {}, ownClients: parsed.ownClients ?? {} }
   } catch {
-    return { clients: {}, tokens: {} }
+    return { clients: {}, tokens: {}, ownClients: {} }
   }
 }
 
@@ -84,6 +92,80 @@ function updateStore(serverUrl: string, fn: (store: Store, key: string) => void)
   const store = readStore()
   fn(store, originKey(serverUrl))
   writeStore(store)
+}
+
+// ─── The user's own OAuth clients ──────────────────────────────────────────
+
+export interface OwnClientInput {
+  /** Empty removes the saved client. */
+  clientId: string
+  /** Leave out to keep the saved one; empty removes it. */
+  clientSecret?: string
+  /** Separated by spaces, commas or new lines. */
+  scopes?: string
+  redirectPort?: number
+}
+
+export interface OwnClientStatus {
+  clientId: string
+  /** The secret itself never leaves the main process. */
+  hasSecret: boolean
+  scopes: string
+  redirectPort?: number
+  signedIn: boolean
+}
+
+export function readOwnClient(serverUrl: string): OwnClientStatus {
+  const store = readStore()
+  const key = originKey(serverUrl)
+  const own = store.ownClients[key]
+  const tokens = store.tokens[key]
+  return {
+    clientId: own?.client_id ?? '',
+    hasSecret: !!own?.client_secret,
+    scopes: own?.scopes?.join(' ') ?? '',
+    redirectPort: own?.redirectPort,
+    signedIn: !!tokens && (tokens.expiresAt === undefined || tokens.expiresAt > Date.now() / 1000),
+  }
+}
+
+export function saveOwnClient(serverUrl: string, input: OwnClientInput): void {
+  if (!/^https?:\/\/[^{}]+$/.test(serverUrl) || !URL.canParse(serverUrl)) {
+    throw new Error('Enter the full server URL first. Sign-in settings are saved per server, so the URL can\'t be a {{variable}}.')
+  }
+  const { redirectPort } = input
+  if (redirectPort !== undefined && !(Number.isInteger(redirectPort) && redirectPort >= 1024 && redirectPort <= 65535)) {
+    throw new Error('The redirect port must be a number from 1024 to 65535.')
+  }
+  updateStore(serverUrl, (s, k) => {
+    const saved = s.ownClients[k]
+    const client_id = input.clientId.trim()
+    const sameClient = saved?.client_id === client_id
+    const client_secret = (input.clientSecret ?? (sameClient ? saved.client_secret : undefined))?.trim() || undefined
+    const scopes = input.scopes?.split(/[\s,]+/).filter(Boolean) ?? []
+    const next: StoredOwnClient | undefined = client_id
+      ? { client_id, client_secret, scopes: scopes.length ? scopes : undefined, redirectPort }
+      : undefined
+    if (next) s.ownClients[k] = next
+    else delete s.ownClients[k]
+    // Tokens belong to the client and scopes they were issued for.
+    const identity = (c?: StoredOwnClient) => JSON.stringify([c?.client_id, c?.client_secret, c?.scopes])
+    if (identity(saved) !== identity(next)) delete s.tokens[k]
+  })
+}
+
+export function signOut(serverUrl: string): void {
+  updateStore(serverUrl, (s, k) => { delete s.tokens[k] })
+}
+
+/** Google only returns a refresh token when asked with its own parameters;
+ *  without one the user would sign in again every hour. */
+export function withOfflineAccess(loginUrl: string): string {
+  const url = new URL(loginUrl)
+  if (url.hostname !== 'accounts.google.com') return loginUrl
+  url.searchParams.set('access_type', 'offline')
+  url.searchParams.set('prompt', 'consent')
+  return url.toString()
 }
 
 // ─── OAuthClientProvider for the SDK's auth() ──────────────────────────────
@@ -112,7 +194,11 @@ class McpOAuthProvider implements OAuthClientProvider {
   }
 
   clientInformation(): OAuthClientInformationMixed | undefined {
-    return readStore().clients[originKey(this.serverUrl)]
+    const store = readStore()
+    const key = originKey(this.serverUrl)
+    const own = store.ownClients[key]
+    if (own) return { client_id: own.client_id, client_secret: own.client_secret }
+    return store.clients[key]
   }
 
   saveClientInformation(info: OAuthClientInformationFull): void {
@@ -153,11 +239,14 @@ class McpOAuthProvider implements OAuthClientProvider {
    *  Without this the retry re-read the same rejected values and failed
    *  identically, so a server-side revoke could never be recovered from. */
   invalidateCredentials(scope: 'all' | 'client' | 'tokens' | 'verifier' | 'discovery'): void {
+    const ownClient = !!readStore().ownClients[originKey(this.serverUrl)]
     updateStore(this.serverUrl, (s, k) => {
       if (scope === 'all' || scope === 'client') delete s.clients[k]
       if (scope === 'all' || scope === 'tokens') delete s.tokens[k]
     })
-    if (scope === 'all' || scope === 'verifier') this.codeVerifierValue = undefined
+    // The user's own client can't be registered again, so the retry reuses it.
+    // Keep the verifier, or the retry fails on that and hides the real error.
+    if (scope === 'verifier' || (scope === 'all' && !ownClient)) this.codeVerifierValue = undefined
   }
 
   redirectToAuthorization(authorizationUrl: URL): void {
@@ -212,10 +301,10 @@ function renderCallbackPage(success: boolean, error?: string): string {
 </html>`
 }
 
-/** Listens on an OS-assigned port, so the exact redirect_uri is known before
- *  registration. `onCallbackReceived` fires once, as soon as the browser
+/** Listens on `fixedPort`, or an OS-assigned one, so the exact redirect_uri is
+ *  known before registration. `onCallbackReceived` fires once, as soon as the browser
  *  lands here (after the response page is sent). */
-function startLoopbackListener(onCallbackReceived: () => void): Promise<{
+function startLoopbackListener(onCallbackReceived: () => void, fixedPort = 0): Promise<{
   server: Server
   port: number
   waitForCallback: () => Promise<CallbackResult>
@@ -250,8 +339,13 @@ function startLoopbackListener(onCallbackReceived: () => void): Promise<{
       }
     }, AUTHORIZE_TIMEOUT_MS)
 
-    server.once('error', reject)
-    server.listen(0, '127.0.0.1', () => {
+    server.once('error', (err: NodeJS.ErrnoException) => {
+      clearTimeout(timeout)
+      reject(err.code === 'EADDRINUSE'
+        ? new Error(`Port ${fixedPort} is already in use. Close the app using it, or change the redirect port here and in your OAuth client.`)
+        : err)
+    })
+    server.listen(fixedPort, '127.0.0.1', () => {
       const address = server.address()
       const port = typeof address === 'object' && address ? address.port : 0
       resolve({ server, port, waitForCallback: () => callbackPromise.finally(() => clearTimeout(timeout)) })
@@ -264,6 +358,19 @@ function startLoopbackListener(onCallbackReceived: () => void): Promise<{
 export interface AuthorizeResult {
   success: boolean
   error?: string
+  /** The server doesn't register apps by itself: the user must enter their own client. */
+  needsClient?: boolean
+}
+
+function describeAuthError(err: any, ownClient: boolean): AuthorizeResult {
+  const message = err?.message || String(err)
+  if (!ownClient && /does not support dynamic client registration/i.test(message)) {
+    return { success: false, needsClient: true, error: 'This server needs your own OAuth client. Enter its client ID to sign in.' }
+  }
+  if (ownClient && ['invalid_client', 'unauthorized_client'].includes(err?.errorCode)) {
+    return { success: false, error: `The server rejected the client ID or secret: ${message}` }
+  }
+  return { success: false, error: message }
 }
 
 export async function authorizeMcpServer(
@@ -271,7 +378,17 @@ export async function authorizeMcpServer(
   openBrowser: (url: string) => void,
   onCallbackReceived: () => void,
 ): Promise<AuthorizeResult> {
-  const { server, waitForCallback, port } = await startLoopbackListener(onCallbackReceived)
+  const own = readStore().ownClients[originKey(serverUrl)]
+  let listener: Awaited<ReturnType<typeof startLoopbackListener>>
+  try {
+    listener = await startLoopbackListener(onCallbackReceived, own?.redirectPort)
+  } catch (err: any) {
+    return { success: false, error: err?.message || String(err) }
+  }
+  const { server, waitForCallback, port } = listener
+  // Passed explicitly: the SDK prefers everything the server supports over
+  // the scopes in the client metadata.
+  const options = { serverUrl, scope: own?.scopes?.join(' ') }
   const redirectUrl = `http://127.0.0.1:${port}/callback`
   try {
     // The browser is opened below, not from inside auth(), so a login URL
@@ -282,9 +399,9 @@ export async function authorizeMcpServer(
     // Saved tokens still work (or refresh) → done, no browser. A revoked
     // refresh token or unknown client makes the SDK call
     // invalidateCredentials() and retry, ending up here as 'REDIRECT'.
-    const hadSavedRegistration = !!readStore().clients[originKey(serverUrl)]
+    const hadSavedRegistration = !own && !!readStore().clients[originKey(serverUrl)]
     let provider = new McpOAuthProvider(serverUrl, redirectUrl, captureLoginUrl)
-    if (await auth(provider, { serverUrl }) === 'AUTHORIZED') return { success: true }
+    if (await auth(provider, options) === 'AUTHORIZED') return { success: true }
 
     // A browser login is needed. If it would reuse a registration saved
     // earlier, register fresh instead: the server may have revoked or
@@ -294,21 +411,21 @@ export async function authorizeMcpServer(
       updateStore(serverUrl, (s, k) => { delete s.clients[k]; delete s.tokens[k] })
       loginUrl = undefined
       provider = new McpOAuthProvider(serverUrl, redirectUrl, captureLoginUrl)
-      if (await auth(provider, { serverUrl }) === 'AUTHORIZED') return { success: true }
+      if (await auth(provider, options) === 'AUTHORIZED') return { success: true }
     }
     if (!loginUrl) return { success: false, error: 'The server did not return a login page to open.' }
-    openBrowser(loginUrl)
+    openBrowser(withOfflineAccess(loginUrl))
 
     const { code, error: callbackError } = await waitForCallback()
     if (callbackError) return { success: false, error: callbackError }
     if (!code) return { success: false, error: 'No authorization code was received from the browser.' }
 
-    if (await auth(provider, { serverUrl, authorizationCode: code }) !== 'AUTHORIZED') {
+    if (await auth(provider, { ...options, authorizationCode: code }) !== 'AUTHORIZED') {
       return { success: false, error: 'The server did not accept the token exchange.' }
     }
     return { success: true }
   } catch (err: any) {
-    return { success: false, error: err?.message || String(err) }
+    return describeAuthError(err, !!own)
   } finally {
     server.close()
   }
@@ -340,12 +457,25 @@ export default function createMcpClientMainPlugin(context: ElectronExtensionCont
   return {
     onload() {
       context.ipc.handle('authorize', async (event: { sender: unknown }, { serverUrl }: { serverUrl: string }) => {
+        // Provided by the Electron main process this runs in, never bundled.
+        // Required here so the sign-in code above also loads without Electron.
+        // eslint-disable-next-line @typescript-eslint/no-var-requires
+        const { BrowserWindow } = require('electron') as { BrowserWindow: any }
         const win = BrowserWindow.fromWebContents(event.sender)
         return authorizeMcpServer(serverUrl, (url) => { void context.shell.openExternal(url) }, () => refocus(win))
       })
+      context.ipc.handle('get-own-client', async (_event: unknown, { serverUrl }: { serverUrl: string }) => readOwnClient(serverUrl))
+      context.ipc.handle('save-own-client', async (_event: unknown, { serverUrl, ...input }: { serverUrl: string } & OwnClientInput) => {
+        saveOwnClient(serverUrl, input)
+        return readOwnClient(serverUrl)
+      })
+      context.ipc.handle('sign-out', async (_event: unknown, { serverUrl }: { serverUrl: string }) => {
+        signOut(serverUrl)
+        return readOwnClient(serverUrl)
+      })
     },
     onunload() {
-      context.ipc.removeHandler('authorize')
+      for (const channel of ['authorize', 'get-own-client', 'save-own-client', 'sign-out']) context.ipc.removeHandler(channel)
     },
   }
 }
