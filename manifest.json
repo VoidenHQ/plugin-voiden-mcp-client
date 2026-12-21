@@ -2,8 +2,8 @@
   "id": "voiden-mcp-client",
   "name": "Voiden MCP Client",
   "description": "Connect to an MCP (Model Context Protocol) server over HTTP — remote or local — and run a single operation against it — list/call tools, list/read resources, list/get prompts — the same way .void files already test REST and GraphQL requests.",
-  "version": "0.1.8",
-  "voidenVersion": ">=2.3.0",
+  "version": "0.2.0",
+  "voidenVersion": ">=2.5.1",
   "mainProcess": true,
   "author": "Voiden Team",
   "priority": 21,
@@ -50,6 +50,8 @@
     "Paste a Claude Desktop / Cursor / VS Code / Windsurf style mcpServers or VS Code servers JSON config to fill in URL + headers — every server in the config becomes its own block, not just the first",
     "mcp-remote bridge entries (npx -y mcp-remote <url>) unwrap into the real remote URL and headers automatically, no local process spawned",
     "MCP responses render through the same shared code viewer every other block uses — JSON syntax highlighting, search, and selection, with JSON-encoded text content auto-detected and pretty-printed",
+    "Sign in with the server's own login, or with an OAuth client you created",
+    "Answers approval prompts from the block's setting, declined by default",
     "Reuses existing Auth block for HTTP-transport authentication",
     "Reuses existing assertions-table against MCP responses"
   ]

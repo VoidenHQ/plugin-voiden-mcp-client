@@ -1,5 +1,24 @@
 [
   {
+    "version": "v0.2.0",
+    "date": "21/12/2026",
+    "title": "Your Own OAuth Client, Approval Prompts and Tool List Checks",
+    "changes": {
+      "Added": [
+        "Sign in to servers that need your own OAuth client, such as Google Workspace.",
+        "\"If asked to approve\" setting for tools that ask for approval, declined by default.",
+        "List tools, List resources and List prompts can be saved in a file and checked with assertions."
+      ],
+      "Changed": [
+        "Sign in is always available on the operation block, not only after a failed connection.",
+        "Requires Voiden 2.5.1 or later."
+      ],
+      "Fixed": [
+        "Assertion results now show in MCP responses."
+      ]
+    }
+  },
+  {
     "version": "v0.1.8",
     "date": "02/11/2026",
     "title": "Fix: Prettify Rounded Large Numbers in Args",
