@@ -114,6 +114,23 @@ function ErrorBlock({ message }: { message: string }) {
   );
 }
 
+/** The approval prompts Voiden answered for the user during the call. */
+function Approvals({ approvals }: { approvals?: Array<{ message: string; action: string; reason?: string }> }) {
+  if (!Array.isArray(approvals)) return null;
+  return (
+    <>
+      {approvals.map((a, i) => (
+        <div key={i} className="text-xs text-comment mb-2" style={SELECTABLE}>
+          The server asked: <span className="text-text">{a.message}</span>{" "}
+          {a.action === "accept"
+            ? "Voiden accepted, as set in the block."
+            : `Voiden declined. ${a.reason ?? 'To accept, change "If asked to approve" in the block.'}`}
+        </div>
+      ))}
+    </>
+  );
+}
+
 const OPERATION_LABELS: Record<string, string> = {
   list_tools: "List Tools",
   call_tool: "Call Tool",
@@ -493,6 +510,7 @@ export const createMcpResponseNode = (NodeViewWrapper: any, CodeEditor: any) => 
           {!isCollapsed && (
             <>
               <div className="p-3">
+                {!showRaw && <Approvals approvals={parsed?.approvals} />}
                 {parsed === null ? (
                   <ErrorBlock message="Could not parse response body." />
                 ) : showRaw ? (

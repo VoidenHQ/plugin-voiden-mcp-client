@@ -21,7 +21,7 @@ content:
   - type: mcpoperation
     attrs:
       uid: "uid"
-      capabilityType: tool   # tool | resource | prompt
+      capabilityType: tool   # tool | resource | prompt | list-tools | list-resources | list-prompts
       toolName: create_customer
       resourceUri: ""
       promptName: ""
@@ -29,7 +29,7 @@ content:
 ---
 ```
 
-When authored interactively in the app, `mcpoperation` auto-discovers the server's tools/resources/prompts as soon as the URL is filled in and lets you pick one from a dropdown (args auto-filled from its schema) — `list_tools`/`list_resources`/`list_prompts` are what powers that discovery, not something you author directly. When hand-writing a `.void` file yourself, just set `capabilityType` and the matching name/uri directly — the actual wire operation (`call_tool`/`read_resource`/`get_prompt`) is derived from `capabilityType`.
+When authored interactively in the app, `mcpoperation` auto-discovers the server's tools/resources/prompts as soon as the URL is filled in and lets you pick one from a dropdown (args auto-filled from its schema) — discovery makes the same list calls as the `list-*` types below. When hand-writing a `.void` file yourself, just set `capabilityType` and the matching name/uri directly — the actual wire operation (`call_tool`, `list_tools`, …) is derived from `capabilityType`.
 
 ### mcpurl — MCP Server URL
 
@@ -51,6 +51,9 @@ Child of `mcp-connection`. Picks which capability to call and its parameters —
 | `tool` | `call_tool` | `toolName`, `args` (JSON object of tool arguments) |
 | `resource` | `read_resource` | `resourceUri` (no arguments — the URI is the whole input) |
 | `prompt` | `get_prompt` | `promptName`, `args` (JSON object of prompt arguments) |
+| `list-tools` | `list_tools` | none — the response adds `toolNames`, a sorted array of names |
+| `list-resources` | `list_resources` | none — the response adds `resourceUris`, a sorted array of URIs |
+| `list-prompts` | `list_prompts` | none — the response adds `promptNames`, a sorted array of names |
 
 ```yaml
 - type: mcpoperation
@@ -99,6 +102,49 @@ content:
 ---
 ```
 
+### Approval prompts
+
+Some servers ask for approval before a sensitive tool runs (Google asks before sending an email or trashing a file). Nobody is there to click during a run, so the block decides with `onApproval`:
+
+```yaml
+- type: mcpoperation
+  attrs:
+    uid: "uid"
+    capabilityType: tool
+    toolName: trash_file
+    onApproval: accept   # accept | decline (default)
+    args: '{"fileId": "{{FILE_ID}}"}'
+```
+
+- Leave `onApproval` out unless the user wants the action to really happen. Without it, every prompt is declined.
+- Each prompt is listed in `body.approvals` as `{ message, action, content?, reason? }`, so an assertion can check it: `["was asked", "body.approvals[0].action", "equals", "decline"]`.
+- An accept fills the form with its defaults, first options, and `true` for a required yes/no. A required field that needs typed text is declined, with the `reason`.
+
+### Signing in
+
+Signing in happens in the app, with **Sign in** on the operation block. Nothing about it goes in the `.void` file: tokens and OAuth clients are kept in `~/.voiden/mcp-client-oauth.json`, and the CLI reuses a saved token until it expires. Never write a client secret into a `.void` file.
+
+Google Workspace servers (`https://drivemcp.googleapis.com/mcp/v1`, `https://gmailmcp.googleapis.com/mcp/v1`) need an OAuth client the user creates: type Desktop app, with "Use this client for an AI-powered agent" ticked. They list tools without a login, but calling one returns 401 until the user signs in.
+
+### Check that a tool still exists
+
+Use `capabilityType: list-tools` with an `assertions-table` in the same section. The run fails when the server removes or renames the tool:
+
+```void
+---
+type: assertions-table
+attrs:
+  uid: "as1rt234-e5f6-7890-abcd-ef1234567890"
+content:
+  - type: table
+    rows:
+      - attrs: { disabled: false }
+        row: ["search_files still exists", "body.toolNames", "matches", "(^|,)search_files(,|$)"]
+---
+```
+
+Use `matches` as shown, not `contains`: `contains` looks for a piece of text, so `search_files` would still pass after a rename to `search_files_v2`.
+
 ### Query Params / Path Params (optional — reused, not MCP-specific)
 
 A `query-table` block in the same section is appended to the server URL as `?key=value`, and a `path-table` block substitutes `{key}` placeholders in the URL — the same generic handling REST requests get (resolved after env-var substitution, before the request is sent). Rarely needed since Streamable-HTTP servers are usually just `{{MCP_SERVER_URL}}`, but useful if a server expects e.g. an API version or tenant ID on the query string / URL path instead of a header.
@@ -141,4 +187,5 @@ Paste a `{"mcpServers": {...}}` JSON config — the shape used by Claude Desktop
 Notes:
 - HTTP transport only — the server URL must be reachable over `http://`/`https://`, including `localhost` (a locally running Streamable-HTTP server works today; a stdio/command-spawned local server does not). Streamable HTTP handshake (`initialize`) is handled automatically; no need to author it.
 - A `call_tool`/`get_prompt` result whose payload marks itself as an error (`isError: true`) still comes back as a normal successful response — check the response body, not just pass/fail, the same way a GraphQL response with a top-level `errors` array is still a 200.
+- A failed call has status 401 when the server needs authorization and 502 for any other failure; `body.error` holds the message.
 - `assertions-table` works unmodified against the MCP response body — same as any REST/GraphQL request.

@@ -8,10 +8,10 @@
  * specific tool/resource/prompt from a dropdown instead of typing names.
  * Selecting a tool or prompt pre-fills the args editor from its schema.
  *
- * The wire-level operation (call_tool/read_resource/get_prompt) is always
- * derived from which TYPE is selected — list_tools/list_resources/list_prompts
- * are an invisible discovery-only implementation detail, never something the
- * user picks or "Runs" directly (see lib/mcpBlocks.ts's resolveMcpBlock).
+ * The wire-level operation is always derived from which TYPE is selected (see
+ * lib/mcpBlocks.ts's resolveMcpBlock). The list types run the same list calls
+ * discovery makes, but as a saved request, so a file can assert on what the
+ * server offers.
  */
 
 import React from "react";
@@ -22,8 +22,15 @@ import { discoverMcpCapabilities, type DiscoveryResult } from "../lib/discovery"
 import { computeSimpleAuthHeader } from "../lib/simpleAuthHeader";
 import { toolSchemaToTemplate, promptArgsToTemplate } from "../lib/schemaTemplate";
 import { prettifyJson } from "../lib/prettifyJson";
+import type { McpCapabilityType } from "../lib/mcpBlocks";
+import { McpSignIn, useSignInStatus } from "./McpSignIn";
 
-export type McpCapabilityType = "tool" | "resource" | "prompt";
+/** What a list type returns, and the response field to assert on. */
+const LIST_TYPES: Partial<Record<McpCapabilityType, { items: string; field: string }>> = {
+  "list-tools": { items: "tools", field: "body.toolNames" },
+  "list-resources": { items: "resources", field: "body.resourceUris" },
+  "list-prompts": { items: "prompts", field: "body.promptNames" },
+};
 
 /** Reads the sibling mcpurl node's current text — mcpurl/mcpoperation are
  *  fixed direct children of the same mcp-connection parent (content model
@@ -45,7 +52,7 @@ function getSiblingUrl(editor: any, getPos: () => number | undefined): string {
   }
 }
 
-type AuthorizeResult = { success: boolean; error?: string };
+type AuthorizeResult = { success: boolean; error?: string; needsClient?: boolean };
 
 /** Runs the OAuth flow in this plugin's own main-process part. Falls back to
  *  the app's built-in flow only while that part isn't loaded (its bundle not
@@ -135,6 +142,10 @@ export const createMcpOperationNode = (NodeViewWrapper: any, CodeEditor: any) =>
     const [authRequired, setAuthRequired] = React.useState(false);
     const [authorizeUrl, setAuthorizeUrl] = React.useState<string | undefined>(undefined);
     const [authorizing, setAuthorizing] = React.useState(false);
+    const [serverUrl, setServerUrl] = React.useState("");
+    const { status: signIn, setStatus: setSignIn, refresh: refreshSignIn } = useSignInStatus(serverUrl);
+    const [showSignIn, setShowSignIn] = React.useState(false);
+    const [signInError, setSignInError] = React.useState<string | null>(null);
     const [manualTool, setManualTool] = React.useState(false);
     const [manualResource, setManualResource] = React.useState(false);
     const [manualPrompt, setManualPrompt] = React.useState(false);
@@ -146,6 +157,7 @@ export const createMcpOperationNode = (NodeViewWrapper: any, CodeEditor: any) =>
     const runDiscovery = React.useCallback((force = false) => {
       if (typeof props.getPos !== "function") return;
       const url = getSiblingUrl(props.editor, props.getPos);
+      setServerUrl(url);
       if (!url) {
         lastKeyRef.current = "";
         setDiscovery(null);
@@ -187,21 +199,22 @@ export const createMcpOperationNode = (NodeViewWrapper: any, CodeEditor: any) =>
       const url = getSiblingUrl(props.editor, props.getPos);
       if (!url || authorizing) return;
       setAuthorizing(true);
+      setSignInError(null);
       try {
         const result = await authorizeViaMainProcess(url);
         if (result?.success) {
           runDiscovery(true);
         } else {
-          setError(result?.error || "Authorization failed.");
-          setStatus("error");
+          setSignInError(result?.error || "Authorization failed.");
+          if (result?.needsClient) setShowSignIn(true);
         }
       } catch (err: any) {
-        setError(err?.message || String(err));
-        setStatus("error");
+        setSignInError(err?.message || String(err));
       } finally {
         setAuthorizing(false);
+        void refreshSignIn();
       }
-    }, [props.editor, authorizing, runDiscovery]);
+    }, [props.editor, authorizing, runDiscovery, refreshSignIn]);
 
     React.useEffect(() => {
       runDiscovery();
@@ -262,6 +275,7 @@ export const createMcpOperationNode = (NodeViewWrapper: any, CodeEditor: any) =>
       ? [{ name: promptName, description: "(saved)" }, ...prompts] : prompts;
 
     const needsArgs = capabilityType === "tool" || capabilityType === "prompt";
+    const listType = LIST_TYPES[capabilityType];
 
     return (
       <NodeViewWrapper>
@@ -277,6 +291,9 @@ export const createMcpOperationNode = (NodeViewWrapper: any, CodeEditor: any) =>
               <option value="tool">Tool</option>
               <option value="resource">Resource</option>
               <option value="prompt">Prompt</option>
+              <option value="list-tools">List tools</option>
+              <option value="list-resources">List resources</option>
+              <option value="list-prompts">List prompts</option>
             </select>
             {authRequired && (
               <button
@@ -290,17 +307,49 @@ export const createMcpOperationNode = (NodeViewWrapper: any, CodeEditor: any) =>
                 <span>{authorizing ? "WAITING FOR BROWSER…" : "AUTHORIZE"}</span>
               </button>
             )}
+            {signIn && (
+              <button
+                onClick={() => setShowSignIn((shown) => !shown)}
+                aria-expanded={showSignIn}
+                title="Sign in to this server, or set the OAuth client to sign in with"
+                className={`flex items-center gap-1 px-1.5 py-0.5 text-xs font-mono text-comment hover:text-text transition-colors opacity-70 hover:opacity-100${authRequired ? "" : " ml-auto"}`}
+                style={{ cursor: "pointer", userSelect: "none" }}
+              >
+                {!authRequired && <KeyRound size={11} />}
+                <span>{authRequired ? "SETTINGS" : signIn.signedIn ? "SIGNED IN" : "SIGN IN"}</span>
+              </button>
+            )}
             <button
               onClick={() => runDiscovery(true)}
               disabled={!isEditable}
               title="Re-discover capabilities from the server"
-              className={`flex items-center gap-1 px-1.5 py-0.5 text-xs font-mono text-comment hover:text-text transition-colors opacity-70 hover:opacity-100 disabled:opacity-30${authRequired ? "" : " ml-auto"}`}
+              className={`flex items-center gap-1 px-1.5 py-0.5 text-xs font-mono text-comment hover:text-text transition-colors opacity-70 hover:opacity-100 disabled:opacity-30${authRequired || signIn ? "" : " ml-auto"}`}
               style={{ cursor: "pointer", userSelect: "none" }}
             >
               <RefreshCw size={11} className={status === "loading" ? "animate-spin" : ""} />
               <span>{status === "loading" ? "DISCOVERING" : "REFRESH"}</span>
             </button>
           </div>
+
+          {showSignIn && signIn && (
+            <McpSignIn
+              key={serverUrl}
+              serverUrl={serverUrl}
+              status={signIn}
+              onStatus={setSignIn}
+              onSignIn={handleAuthorize}
+              signingIn={authorizing}
+              error={signInError}
+              disabled={!isEditable}
+            />
+          )}
+
+          {signInError && !(showSignIn && signIn) && (
+            <div className="bg-panel border-b border-border px-3 py-1.5 flex items-center gap-1.5 text-xs text-status-warning">
+              <KeyRound size={12} className="shrink-0" />
+              <span>{signInError}</span>
+            </div>
+          )}
 
           {status === "error" && authRequired && (
             // Distinct from the generic warning below — this is a specific,
@@ -355,6 +404,22 @@ export const createMcpOperationNode = (NodeViewWrapper: any, CodeEditor: any) =>
                   <button onClick={() => setManualTool(true)} className={linkClass}>Enter manually</button>
                 </>
               )}
+            </div>
+          )}
+
+          {capabilityType === "tool" && (
+            <div className={rowClass}>
+              <span className="text-xs text-comment font-medium uppercase tracking-wide shrink-0">If asked to approve</span>
+              <select
+                value={props.node.attrs.onApproval === "accept" ? "accept" : "decline"}
+                onChange={(e) => props.updateAttributes({ onApproval: e.target.value })}
+                disabled={!isEditable}
+                title="Some servers ask for approval before a sensitive action, such as sending an email"
+                className={selectClass}
+              >
+                <option value="decline">Decline</option>
+                <option value="accept">Accept</option>
+              </select>
             </div>
           )}
 
@@ -454,7 +519,9 @@ export const createMcpOperationNode = (NodeViewWrapper: any, CodeEditor: any) =>
             </>
           ) : (
             <div className="bg-editor px-3 py-2 text-xs text-comment italic">
-              No parameters needed — the selected resource URI is the entire input.
+              {listType
+                ? `No parameters needed — returns every one of the server's ${listType.items}. Names are in ${listType.field} for assertions.`
+                : "No parameters needed — the selected resource URI is the entire input."}
             </div>
           )}
         </div>
@@ -476,6 +543,8 @@ export const createMcpOperationNode = (NodeViewWrapper: any, CodeEditor: any) =>
         resourceUri: { default: "" },
         promptName: { default: "" },
         args: { default: "{\n  \n}" },
+        // Written to the file only once set, so saving an older file does not change it.
+        onApproval: { default: undefined },
         importedFrom: { default: undefined },
       };
     },
