@@ -1,5 +1,19 @@
 [
   {
+    "version": "v0.2.1",
+    "date": "23/12/2026",
+    "title": "Cancel Sign-In and Copy the Sign-In Link",
+    "changes": {
+      "Added": [
+        "Cancel a sign-in that is waiting for the browser.",
+        "Copy the sign-in link to open it in a different browser."
+      ],
+      "Changed": [
+        "Sign-in settings fold away after you sign in."
+      ]
+    }
+  },
+  {
     "version": "v0.2.0",
     "date": "21/12/2026",
     "title": "Your Own OAuth Client, Approval Prompts and Tool List Checks",
