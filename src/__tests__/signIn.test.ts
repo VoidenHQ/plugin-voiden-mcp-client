@@ -250,3 +250,33 @@ describe('Google login page', () => {
     expect(main.withOfflineAccess(other)).toBe(other)
   })
 })
+
+describe('a sign-in waiting on the browser', () => {
+  /** Starts a sign-in whose browser never comes back, and waits until its login page exists. */
+  async function waiting(url: string) {
+    let opened = ''
+    const running = main.authorizeMcpServer(url, (page) => { opened = page }, () => {})
+    while (!opened) await new Promise((res) => setTimeout(res, 10))
+    return { running, opened }
+  }
+
+  it('offers its login page to copy, and stops when cancelled', async () => {
+    const { url } = await googleLike()
+    main.saveOwnClient(url, OWN)
+    const { running, opened } = await waiting(url)
+    expect(main.pendingLoginUrl(url)).toBe(opened)
+    expect(main.cancelSignIn(url)).toBe(true)
+    expect(await running).toMatchObject({ success: false, cancelled: true })
+    expect(main.pendingLoginUrl(url)).toBeUndefined()
+    expect(main.cancelSignIn(url)).toBe(false)
+  })
+
+  it('is cancelled by starting again, which frees a fixed port for the new one', async () => {
+    const { url } = await googleLike()
+    main.saveOwnClient(url, { ...OWN, redirectPort: await freePort() })
+    const first = await waiting(url)
+    const { result } = await signIn(url)
+    expect(await first.running).toMatchObject({ success: false, cancelled: true })
+    expect(result).toEqual({ success: true })
+  })
+})

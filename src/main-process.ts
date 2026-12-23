@@ -272,6 +272,8 @@ const AUTHORIZE_TIMEOUT_MS = 5 * 60 * 1000
 interface CallbackResult {
   code?: string
   error?: string
+  /** The user stopped waiting, from Voiden. */
+  cancelled?: boolean
 }
 
 function renderCallbackPage(success: boolean, error?: string): string {
@@ -308,6 +310,8 @@ function startLoopbackListener(onCallbackReceived: () => void, fixedPort = 0): P
   server: Server
   port: number
   waitForCallback: () => Promise<CallbackResult>
+  /** Stops waiting for the browser. */
+  cancel: () => void
 }> {
   return new Promise((resolve, reject) => {
     let settled = false
@@ -348,7 +352,12 @@ function startLoopbackListener(onCallbackReceived: () => void, fixedPort = 0): P
     server.listen(fixedPort, '127.0.0.1', () => {
       const address = server.address()
       const port = typeof address === 'object' && address ? address.port : 0
-      resolve({ server, port, waitForCallback: () => callbackPromise.finally(() => clearTimeout(timeout)) })
+      const cancel = () => {
+        if (settled) return
+        settled = true
+        resolveCallback({ cancelled: true })
+      }
+      resolve({ server, port, waitForCallback: () => callbackPromise.finally(() => clearTimeout(timeout)), cancel })
     })
   })
 }
@@ -360,6 +369,31 @@ export interface AuthorizeResult {
   error?: string
   /** The server doesn't register apps by itself: the user must enter their own client. */
   needsClient?: boolean
+  /** The user cancelled it, or started it again. Not an error to show. */
+  cancelled?: boolean
+}
+
+/** A sign-in waiting on the browser. */
+interface PendingSignIn {
+  cancel: () => void
+  /** The login page, once there is one: to open in a browser other than the default. */
+  loginUrl?: string
+  done: Promise<unknown>
+}
+
+/** Sign-ins in progress, by server origin. */
+const pendingSignIns = new Map<string, PendingSignIn>()
+
+/** Stops a sign-in that is waiting on the browser. Returns whether there was one. */
+export function cancelSignIn(serverUrl: string): boolean {
+  const pending = pendingSignIns.get(originKey(serverUrl))
+  pending?.cancel()
+  return !!pending
+}
+
+/** The login page of the sign-in in progress for `serverUrl`, if it has one yet. */
+export function pendingLoginUrl(serverUrl: string): string | undefined {
+  return pendingSignIns.get(originKey(serverUrl))?.loginUrl
 }
 
 function describeAuthError(err: any, ownClient: boolean): AuthorizeResult {
@@ -373,10 +407,39 @@ function describeAuthError(err: any, ownClient: boolean): AuthorizeResult {
   return { success: false, error: message }
 }
 
+/** Signs in to `serverUrl`. Starting again for the same server cancels the
+ *  sign-in already waiting, so a fixed redirect port is free again. */
 export async function authorizeMcpServer(
   serverUrl: string,
   openBrowser: (url: string) => void,
   onCallbackReceived: () => void,
+): Promise<AuthorizeResult> {
+  const key = originKey(serverUrl)
+  const previous = pendingSignIns.get(key)
+  if (previous) {
+    previous.cancel()
+    await previous.done
+  }
+  let cancelled = false
+  const pending: PendingSignIn = { cancel: () => { cancelled = true }, done: Promise.resolve() }
+  const run = runAuthorize(serverUrl, openBrowser, onCallbackReceived, pending, () => cancelled)
+  pending.done = run.catch(() => undefined)
+  pendingSignIns.set(key, pending)
+  try {
+    return await run
+  } finally {
+    if (pendingSignIns.get(key) === pending) pendingSignIns.delete(key)
+  }
+}
+
+const CANCELLED: AuthorizeResult = { success: false, cancelled: true, error: 'Sign-in cancelled.' }
+
+async function runAuthorize(
+  serverUrl: string,
+  openBrowser: (url: string) => void,
+  onCallbackReceived: () => void,
+  pending: PendingSignIn,
+  cancelledEarly: () => boolean,
 ): Promise<AuthorizeResult> {
   const own = readStore().ownClients[originKey(serverUrl)]
   let listener: Awaited<ReturnType<typeof startLoopbackListener>>
@@ -386,6 +449,8 @@ export async function authorizeMcpServer(
     return { success: false, error: err?.message || String(err) }
   }
   const { server, waitForCallback, port } = listener
+  pending.cancel = listener.cancel
+  if (cancelledEarly()) listener.cancel()
   // Passed explicitly: the SDK prefers everything the server supports over
   // the scopes in the client metadata.
   const options = { serverUrl, scope: own?.scopes?.join(' ') }
@@ -414,9 +479,11 @@ export async function authorizeMcpServer(
       if (await auth(provider, options) === 'AUTHORIZED') return { success: true }
     }
     if (!loginUrl) return { success: false, error: 'The server did not return a login page to open.' }
-    openBrowser(withOfflineAccess(loginUrl))
+    pending.loginUrl = withOfflineAccess(loginUrl)
+    openBrowser(pending.loginUrl)
 
-    const { code, error: callbackError } = await waitForCallback()
+    const { code, error: callbackError, cancelled } = await waitForCallback()
+    if (cancelled) return CANCELLED
     if (callbackError) return { success: false, error: callbackError }
     if (!code) return { success: false, error: 'No authorization code was received from the browser.' }
 
@@ -473,9 +540,21 @@ export default function createMcpClientMainPlugin(context: ElectronExtensionCont
         signOut(serverUrl)
         return readOwnClient(serverUrl)
       })
+      context.ipc.handle('cancel-sign-in', async (_event: unknown, { serverUrl }: { serverUrl: string }) => cancelSignIn(serverUrl))
+      // Copies the login page, for when the default browser isn't the one to sign in with.
+      context.ipc.handle('copy-sign-in-link', async (_event: unknown, { serverUrl }: { serverUrl: string }) => {
+        const url = pendingLoginUrl(serverUrl)
+        if (!url) return false
+        // eslint-disable-next-line @typescript-eslint/no-var-requires
+        const { clipboard } = require('electron') as { clipboard: any }
+        clipboard.writeText(url)
+        return true
+      })
     },
     onunload() {
-      for (const channel of ['authorize', 'get-own-client', 'save-own-client', 'sign-out']) context.ipc.removeHandler(channel)
+      for (const channel of ['authorize', 'get-own-client', 'save-own-client', 'sign-out', 'cancel-sign-in', 'copy-sign-in-link']) {
+        context.ipc.removeHandler(channel)
+      }
     },
   }
 }

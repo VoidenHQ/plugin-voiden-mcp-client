@@ -17,13 +17,13 @@
 import React from "react";
 import { mergeAttributes, Node } from "@tiptap/core";
 import { ReactNodeViewRenderer } from "@tiptap/react";
-import { Sparkles, RefreshCw, TriangleAlert, KeyRound } from "lucide-react";
+import { Sparkles, RefreshCw, TriangleAlert, KeyRound, ChevronDown, ChevronRight } from "lucide-react";
 import { discoverMcpCapabilities, type DiscoveryResult } from "../lib/discovery";
 import { computeSimpleAuthHeader } from "../lib/simpleAuthHeader";
 import { toolSchemaToTemplate, promptArgsToTemplate } from "../lib/schemaTemplate";
 import { prettifyJson } from "../lib/prettifyJson";
 import type { McpCapabilityType } from "../lib/mcpBlocks";
-import { McpSignIn, useSignInStatus } from "./McpSignIn";
+import { McpSignIn, useSignInStatus, cancelSignIn } from "./McpSignIn";
 
 /** What a list type returns, and the response field to assert on. */
 const LIST_TYPES: Partial<Record<McpCapabilityType, { items: string; field: string }>> = {
@@ -52,7 +52,7 @@ function getSiblingUrl(editor: any, getPos: () => number | undefined): string {
   }
 }
 
-type AuthorizeResult = { success: boolean; error?: string; needsClient?: boolean };
+type AuthorizeResult = { success: boolean; error?: string; needsClient?: boolean; cancelled?: boolean };
 
 /** Runs the OAuth flow in this plugin's own main-process part. Falls back to
  *  the app's built-in flow only while that part isn't loaded (its bundle not
@@ -203,7 +203,11 @@ export const createMcpOperationNode = (NodeViewWrapper: any, CodeEditor: any) =>
       try {
         const result = await authorizeViaMainProcess(url);
         if (result?.success) {
+          // Signed in: the settings are done with, so they fold away.
+          setShowSignIn(false);
           runDiscovery(true);
+        } else if (result?.cancelled) {
+          // The user stopped it; nothing to report.
         } else {
           setSignInError(result?.error || "Authorization failed.");
           if (result?.needsClient) setShowSignIn(true);
@@ -311,12 +315,23 @@ export const createMcpOperationNode = (NodeViewWrapper: any, CodeEditor: any) =>
               <button
                 onClick={() => setShowSignIn((shown) => !shown)}
                 aria-expanded={showSignIn}
-                title="Sign in to this server, or set the OAuth client to sign in with"
+                title={showSignIn ? "Hide sign-in settings" : "Show sign-in settings"}
                 className={`flex items-center gap-1 px-1.5 py-0.5 text-xs font-mono text-comment hover:text-text transition-colors opacity-70 hover:opacity-100${authRequired ? "" : " ml-auto"}`}
                 style={{ cursor: "pointer", userSelect: "none" }}
               >
                 {!authRequired && <KeyRound size={11} />}
                 <span>{authRequired ? "SETTINGS" : signIn.signedIn ? "SIGNED IN" : "SIGN IN"}</span>
+                {showSignIn ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+              </button>
+            )}
+            {authorizing && !showSignIn && (
+              <button
+                onClick={() => void cancelSignIn(serverUrl)}
+                title="Stop waiting for the browser"
+                className="flex items-center gap-1 px-1.5 py-0.5 text-xs font-mono text-comment hover:text-text transition-colors opacity-70 hover:opacity-100"
+                style={{ cursor: "pointer", userSelect: "none" }}
+              >
+                <span>CANCEL</span>
               </button>
             )}
             <button
@@ -339,6 +354,7 @@ export const createMcpOperationNode = (NodeViewWrapper: any, CodeEditor: any) =>
               onStatus={setSignIn}
               onSignIn={handleAuthorize}
               signingIn={authorizing}
+              onCancel={() => void cancelSignIn(serverUrl)}
               error={signInError}
               disabled={!isEditable}
             />
