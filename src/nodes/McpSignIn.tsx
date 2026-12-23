@@ -53,17 +53,40 @@ interface Props {
   /** Runs the browser sign-in. Resolves when it is over. */
   onSignIn: () => Promise<void>;
   signingIn: boolean;
+  /** Stops waiting for the browser. */
+  onCancel: () => void;
   error: string | null;
   disabled: boolean;
 }
 
-export function McpSignIn({ serverUrl, status, onStatus, onSignIn, signingIn, error, disabled }: Props) {
+/** Stops the sign-in waiting on the browser for `serverUrl`. */
+export async function cancelSignIn(serverUrl: string): Promise<void> {
+  try {
+    await (window as any).electron.ipc.invoke("ext:voiden-mcp-client:cancel-sign-in", { serverUrl });
+  } catch {
+    // An older main-process part has no cancel; the sign-in then times out.
+  }
+}
+
+export function McpSignIn({ serverUrl, status, onStatus, onSignIn, signingIn, onCancel, error, disabled }: Props) {
   const [clientId, setClientId] = React.useState(status.clientId);
   // undefined: not touched, so the saved secret is kept.
   const [secret, setSecret] = React.useState<string | undefined>(undefined);
   const [scopes, setScopes] = React.useState(status.scopes);
   const [port, setPort] = React.useState(status.redirectPort ? String(status.redirectPort) : "");
   const [saveError, setSaveError] = React.useState<string | null>(null);
+  const [copied, setCopied] = React.useState<"yes" | "no" | null>(null);
+
+  const copyLink = async () => {
+    let ok = false;
+    try {
+      ok = await (window as any).electron.ipc.invoke("ext:voiden-mcp-client:copy-sign-in-link", { serverUrl });
+    } catch {
+      ok = false;
+    }
+    setCopied(ok ? "yes" : "no");
+    setTimeout(() => setCopied(null), 2000);
+  };
 
   const run = async (action: () => Promise<OwnClientStatus>): Promise<boolean> => {
     setSaveError(null);
@@ -145,11 +168,25 @@ export function McpSignIn({ serverUrl, status, onStatus, onSignIn, signingIn, er
         </p>
       )}
       {shownError && <p className="text-xs text-status-error">{shownError}</p>}
+      {signingIn && (
+        <p className="text-xs text-comment">
+          Finish signing in in your browser. Opened the wrong browser? Copy the sign-in link and open it in the right one.
+        </p>
+      )}
       <div className="flex items-center gap-2 flex-wrap">
         <button className={buttonClass} disabled={disabled || signingIn} onClick={async () => { if (await save()) await onSignIn(); }}>
           {signingIn ? "Waiting for browser…" : "Save and sign in"}
         </button>
-        <button className={buttonClass} disabled={disabled || signingIn} onClick={() => void save()}>Save</button>
+        {signingIn ? (
+          <>
+            <button className={buttonClass} onClick={() => void copyLink()}>
+              {copied === "yes" ? "Copied" : copied === "no" ? "No link yet" : "Copy sign-in link"}
+            </button>
+            <button className={buttonClass} onClick={onCancel}>Cancel</button>
+          </>
+        ) : (
+          <button className={buttonClass} disabled={disabled} onClick={() => void save()}>Save</button>
+        )}
         {status.signedIn && (
           <button className={buttonClass} disabled={disabled || signingIn} onClick={() => void run(() => invoke("sign-out", { serverUrl }))}>
             Sign out
